@@ -129,7 +129,7 @@ function update(){
     const fz = main.z-future.z;
     const fdist = Math.sqrt(fx*fx+fy*fy+fz*fz);
 
-    if(dist < 80 || fdist < 80){
+    if(dist < 2000 || fdist < 2000){
       meshes[i+1].material.color.setHex(0xff0000);
       alerts++;
     } else {
