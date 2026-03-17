@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Advanced SSA | Collision & Debris Monitoring</title>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/satellite.js/4.0.0/satellite.min.js"></script>
+
+<style>
+body { margin:0; background:#000; color:#0ff; font-family:Arial; overflow:hidden;}
+#ui {
+ position:absolute; top:10px; left:10px;
+ background:rgba(0,0,0,0.6); padding:12px;
+ border:1px solid #0ff; border-radius:10px;
+}
+</style>
+</head>
+<body>
+
+<div id="ui">
+<div id="status">INITIALIZING...</div>
+<div>Altitude: <span id="alt">--</span></div>
+<div>Tracked Objects: <span id="count">0</span></div>
+<div>Collision Alerts: <span id="alerts">0</span></div>
+</div>
+
+<script>
+// THREE SETUP
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.1, 20000);
+const renderer = new THREE.WebGLRenderer();
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+camera.position.z = 12;
+
+// Earth
+const earth = new THREE.Mesh(
+ new THREE.SphereGeometry(5,64,64),
+ new THREE.MeshBasicMaterial({wireframe:true})
+);
+scene.add(earth);
+
+// Data
+const TLE_API = "https://tle.ivanstanojevic.me/api/tle/";
+const ISS_ID = 25544;
+
+let mainSatRec = null;
+let objects = [];
+let meshes = [];
+let alerts = 0;
+
+// Create object
+function createObject(color=0x00f7ff, size=0.04){
+ const m = new THREE.Mesh(
+  new THREE.SphereGeometry(size,8,8),
+  new THREE.MeshBasicMaterial({color})
+ );
+ scene.add(m);
+ meshes.push(m);
+}
+
+// Fetch real debris + traffic
+async function loadData(){
+ try{
+  const iss = await fetch(TLE_API + ISS_ID).then(r=>r.json());
+  mainSatRec = satellite.twoline2satrec(iss.line1, iss.line2);
+  createObject(0xffff00, 0.08);
+
+  const debris = await fetch(TLE_API + "?search=DEB").then(r=>r.json());
+  const starlink = await fetch(TLE_API + "?search=STARLINK").then(r=>r.json());
+
+  const combined = [...debris.member.slice(0,30), ...starlink.member.slice(0,40)];
+
+  combined.forEach(obj=>{
+   const rec = satellite.twoline2satrec(obj.line1, obj.line2);
+   objects.push(rec);
+   createObject();
+  });
+
+  document.getElementById("count").innerText = objects.length + 1;
+  document.getElementById("status").innerText = "LIVE SSA ACTIVE";
+ }catch(e){
+  document.getElementById("status").innerText = "DATA ERROR";
+ }
+}
+
+// Predict future position (simple propagation)
+function predict(rec, secondsAhead){
+ const t = new Date(Date.now() + secondsAhead*1000);
+ return satellite.propagate(rec, t).position;
+}
+
+// Physics loop
+function update(){
+ if(!mainSatRec) return;
+
+ const now = new Date();
+ const gmst = satellite.gstime(now);
+
+ const main = satellite.propagate(mainSatRec, now).position;
+ if(!main) return;
+
+ const gd = satellite.eciToGeodetic(main, gmst);
+ document.getElementById("alt").innerText = gd.height.toFixed(0) + " km";
+
+ meshes[0].position.set(main.x*0.001, main.z*0.001, main.y*0.001);
+
+ alerts = 0;
+
+ for(let i=0;i<objects.length;i++){
+  const pos = satellite.propagate(objects[i], now).position;
+  if(!pos) continue;
+
+  meshes[i+1].position.set(pos.x*0.001, pos.z*0.001, pos.y*0.001);
+
+  // real-time distance
+  const dx = main.x-pos.x;
+  const dy = main.y-pos.y;
+  const dz = main.z-pos.z;
+  const dist = Math.sqrt(dx*dx+dy*dy+dz*dz);
+
+  // predictive collision (60 sec ahead)
+  const future = predict(objects[i], 60);
+  if(future){
+    const fx = main.x-future.x;
+    const fy = main.y-future.y;
+    const fz = main.z-future.z;
+    const fdist = Math.sqrt(fx*fx+fy*fy+fz*fz);
+
+    if(dist < 80 || fdist < 80){
+      meshes[i+1].material.color.setHex(0xff0000);
+      alerts++;
+    } else {
+      meshes[i+1].material.color.setHex(0x00f7ff);
+    }
+  }
+ }
+
+ document.getElementById("alerts").innerText = alerts;
+
+ if(alerts>0){
+  document.getElementById("status").innerText = "⚠ ACTIVE COLLISION RISKS";
+ }else{
+  document.getElementById("status").innerText = "MONITORING SPACE TRAFFIC";
+ }
+}
+
+// Animate
+function animate(){
+ requestAnimationFrame(animate);
+ earth.rotation.y += 0.0006;
+ update();
+ renderer.render(scene, camera);
+}
+
+loadData();
+animate();
+</script>
+
+</body>
+</html>
